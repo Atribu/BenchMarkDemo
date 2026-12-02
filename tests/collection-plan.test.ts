@@ -155,6 +155,34 @@ test("full benchmark flow keeps only exact-market channels for both hotels", asy
     );
 });
 
+test("multi-period benchmark keeps all requested dates in one hotel report", async () => {
+  const requestedWindows = [
+    { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+    { checkIn: "2027-05-10", checkOut: "2027-05-17" },
+  ];
+  const report = await runBenchmarkJob({
+    mode: "mock",
+    scopeKeys: ["sy-hotels-eu"],
+    providerKeys: ["tui"],
+    customWindow: requestedWindows[0],
+    customWindows: requestedWindows,
+  });
+
+  assert.equal(report.scopes.length, 1);
+  assert.deepEqual(
+    report.scopes[0].windows.map(({ checkIn, checkOut }) => ({
+      checkIn,
+      checkOut,
+    })),
+    requestedWindows,
+  );
+  assert.ok(
+    report.scopes[0].windows.every((reportWindow) =>
+      reportWindow.rows.every((row) => row.entries.length === 1),
+    ),
+  );
+});
+
 test("Port Nature Russia automatically resolves only Russian-capable channels", () => {
   assert.deepEqual(
     supportedProviderKeysForScopes(["port-nature-ru"], OTA_PROVIDERS),

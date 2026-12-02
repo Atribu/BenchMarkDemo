@@ -451,6 +451,68 @@ test("request validates dates and selectors without rejecting market fallbacks",
   );
 });
 
+test("request accepts up to five unique date ranges for one hotel and market", () => {
+  const parsed = parseBenchmarkRequest(
+    {
+      ...validRequest,
+      customWindows: [
+        { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+        { checkIn: "2027-05-10", checkOut: "2027-05-17" },
+      ],
+    },
+    "2026-12-02",
+  );
+  assert.deepEqual(parsed.customWindows, [
+    { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+    { checkIn: "2027-05-10", checkOut: "2027-05-17" },
+  ]);
+  assert.deepEqual(parsed.customWindow, parsed.customWindows?.[0]);
+
+  assert.throws(
+    () =>
+      parseBenchmarkRequest(
+        {
+          ...validRequest,
+          customWindows: Array.from({ length: 6 }, (_, index) => ({
+            checkIn: `2027-0${index + 1}-10`,
+            checkOut: `2027-0${index + 1}-17`,
+          })),
+        },
+        "2026-12-02",
+      ),
+    /1–5 tarih aralığı/,
+  );
+  assert.throws(
+    () =>
+      parseBenchmarkRequest(
+        {
+          ...validRequest,
+          customWindows: [
+            { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+            { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+          ],
+        },
+        "2026-12-02",
+      ),
+    /birden fazla kez/,
+  );
+  assert.throws(
+    () =>
+      parseBenchmarkRequest(
+        {
+          ...validRequest,
+          scopeKeys: ["beach-eu", "queen-eu"],
+          customWindows: [
+            { checkIn: "2027-04-10", checkOut: "2027-04-17" },
+            { checkIn: "2027-05-10", checkOut: "2027-05-17" },
+          ],
+        },
+        "2026-12-02",
+      ),
+    /tek otel ve tek pazar/,
+  );
+});
+
 test("date validation rejects normalized impossible dates and long windows", () => {
   assert.equal(nightCount("2026-02-30", "2026-03-05"), null);
   assert.equal(nightCount("2026-10-10", "2026-10-10"), null);
@@ -593,6 +655,77 @@ test("XLSX export keeps numeric prices, formulas and unavailable channel labels"
     reopened.getWorksheet("Fiyat Karşılaştırma")?.getCell("B5").numFmt,
     '"€"#,##0.00;[Red]-"€"#,##0.00',
   );
+});
+
+test("XLSX export places one hotel's multiple date ranges side by side", async () => {
+  const payload = parseBenchmarkXlsxPayload({
+    runId: "run-multi-period",
+    generatedAt: "2026-12-02T12:00:00.000Z",
+    groups: [
+      {
+        hotelName: "SY Hotels Belek",
+        marketLabel: "Avrupa",
+        currency: "EUR",
+        checkIn: "2027-04-10",
+        checkOut: "2027-04-17",
+        nights: 7,
+        rooms: [
+          {
+            roomName: "Standart Kara Manzaralı",
+            referencePrice: 839.6,
+            entries: [
+              {
+                providerName: "CHECK24",
+                price: 957,
+                status: "available",
+                sourceHint: "https://example.com/april",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        hotelName: "SY Hotels Belek",
+        marketLabel: "Avrupa",
+        currency: "EUR",
+        checkIn: "2027-05-10",
+        checkOut: "2027-05-17",
+        nights: 7,
+        rooms: [
+          {
+            roomName: "Standart Kara Manzaralı",
+            referencePrice: 1153.62,
+            entries: [
+              {
+                providerName: "CHECK24",
+                price: 1176,
+                status: "available",
+                sourceHint: "https://example.com/may",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const workbook = buildBenchmarkXlsxWorkbook(payload);
+  const sheet = workbook.getWorksheet("Fiyat Karşılaştırma")!;
+  assert.equal(sheet.pageSetup.orientation, "landscape");
+  assert.equal(sheet.getCell("A1").value, "SY HOTELS BELEK | 2027");
+  assert.match(String(sheet.getCell("A3").value), /NİSAN/);
+  assert.match(String(sheet.getCell("D3").value), /MAYIS/);
+  assert.equal(sheet.getCell("B5").value, 839.6);
+  assert.equal(sheet.getCell("E5").value, 1153.62);
+  assert.equal(sheet.getCell("B6").value, 957);
+  assert.equal(sheet.getCell("E6").value, 1176);
+  assert.deepEqual(sheet.getCell("C6").value, {
+    formula: "(B6-B5)/B5",
+    result: (957 - 839.6) / 839.6,
+  });
+  assert.deepEqual(sheet.getCell("F6").value, {
+    formula: "(E6-E5)/E5",
+    result: (1176 - 1153.62) / 1153.62,
+  });
 });
 
 test("XLSX export rejects invalid reference prices", () => {

@@ -169,6 +169,28 @@ function dateLabel(checkIn: string, checkOut: string): string {
   )}`.toLocaleUpperCase("tr-TR");
 }
 
+function compactDateLabel(checkIn: string, checkOut: string): string {
+  const start = new Date(`${checkIn}T00:00:00Z`);
+  const end = new Date(`${checkOut}T00:00:00Z`);
+  const month = new Intl.DateTimeFormat("tr-TR", {
+    month: "long",
+    timeZone: "UTC",
+  });
+  if (
+    start.getUTCFullYear() === end.getUTCFullYear() &&
+    start.getUTCMonth() === end.getUTCMonth()
+  ) {
+    return `${start.getUTCDate()}–${end.getUTCDate()} ${month
+      .format(end)
+      .toLocaleUpperCase("tr-TR")}`;
+  }
+  return `${start.getUTCDate()} ${month
+    .format(start)
+    .toLocaleUpperCase("tr-TR")} – ${end.getUTCDate()} ${month
+    .format(end)
+    .toLocaleUpperCase("tr-TR")}`;
+}
+
 function currencyFormat(currency: CurrencyCode): string {
   if (currency === "GBP") return '"£"#,##0.00;[Red]-"£"#,##0.00';
   if (currency === "RUB") return '"₽"#,##0.00;[Red]-"₽"#,##0.00';
@@ -189,12 +211,213 @@ function styleTableRow(row: ExcelJS.Row) {
   });
 }
 
+function canUseMultiPeriodLayout(groups: BenchmarkXlsxGroup[]) {
+  if (groups.length < 2 || groups.length > 5) return false;
+  const first = groups[0];
+  return groups.every(
+    (group) =>
+      group.hotelName === first.hotelName &&
+      group.marketLabel === first.marketLabel &&
+      group.currency === first.currency,
+  );
+}
+
+function buildMultiPeriodWorksheet(
+  workbook: ExcelJS.Workbook,
+  groups: BenchmarkXlsxGroup[],
+) {
+  const blockWidth = 3;
+  const lastColumn = groups.length * blockWidth;
+  const sheet = workbook.addWorksheet("Fiyat Karşılaştırma", {
+    views: [{ state: "frozen", ySplit: 4 }],
+    pageSetup: {
+      orientation: "landscape",
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      paperSize: 9,
+      margins: {
+        left: 0.25,
+        right: 0.25,
+        top: 0.35,
+        bottom: 0.35,
+        header: 0.15,
+        footer: 0.15,
+      },
+    },
+  });
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+    const start = groupIndex * blockWidth + 1;
+    sheet.getColumn(start).width = 29;
+    sheet.getColumn(start + 1).width = 15;
+    sheet.getColumn(start + 2).width = 11;
+  }
+
+  const years = [...new Set(groups.map((group) => group.checkIn.slice(0, 4)))];
+  sheet.mergeCells(1, 1, 1, lastColumn);
+  const title = sheet.getCell(1, 1);
+  title.value = `${groups[0].hotelName.toLocaleUpperCase("tr-TR")}${
+    years.length === 1 ? ` | ${years[0]}` : ""
+  }`;
+  title.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 15 };
+  title.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF4D86E6" } };
+  title.alignment = { horizontal: "center", vertical: "middle" };
+  sheet.getRow(1).height = 25;
+
+  sheet.mergeCells(2, 1, 2, lastColumn);
+  const detail = sheet.getCell(2, 1);
+  detail.value = `SADECE OTEL | 2 YETİŞKİN | 1 ODA | ${groups[0].marketLabel.toLocaleUpperCase("tr-TR")} | TOPLAM ${groups[0].currency}`;
+  detail.font = { size: 9 };
+  detail.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } };
+  detail.alignment = { horizontal: "center", vertical: "middle" };
+
+  const roomNames = [
+    ...new Set(groups.flatMap((group) => group.rooms.map((room) => room.roomName))),
+  ];
+  let currentRow = 3;
+  for (const roomName of roomNames) {
+    groups.forEach((group, groupIndex) => {
+      const start = groupIndex * blockWidth + 1;
+      sheet.mergeCells(currentRow, start, currentRow, start + 2);
+      const period = sheet.getCell(currentRow, start);
+      period.value = compactDateLabel(group.checkIn, group.checkOut);
+      period.font = { bold: true, size: 10 };
+      period.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFDCEAD7" } };
+      period.alignment = { horizontal: "center", vertical: "middle" };
+      period.border = BORDER;
+    });
+    currentRow++;
+
+    groups.forEach((group, groupIndex) => {
+      const start = groupIndex * blockWidth + 1;
+      const header = sheet.getRow(currentRow);
+      header.getCell(start).value = roomName;
+      header.getCell(start + 1).value = `Fiyat (${group.currency})`;
+      header.getCell(start + 2).value = "Fark (%)";
+      for (let offset = 0; offset < blockWidth; offset++) {
+        const cell = header.getCell(start + offset);
+        cell.font = { bold: true, size: 10 };
+        cell.fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: offset === 0 ? "FFF4B183" : "FFF2F2F2" },
+        };
+        cell.border = BORDER;
+        cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+      }
+    });
+    currentRow++;
+
+    const referenceRow = currentRow;
+    groups.forEach((group, groupIndex) => {
+      const start = groupIndex * blockWidth + 1;
+      const room = group.rooms.find((candidate) => candidate.roomName === roomName);
+      const row = sheet.getRow(referenceRow);
+      row.getCell(start).value = room ? "Otel satış fiyatı" : "Bu oda seçilmedi";
+      row.getCell(start + 1).value = room?.referencePrice ?? "—";
+      row.getCell(start + 2).value = room ? 0 : "—";
+      if (room) {
+        row.getCell(start + 1).numFmt = currencyFormat(group.currency);
+        row.getCell(start + 2).numFmt = "0.00%";
+      }
+      row.getCell(start + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAD3" } };
+      row.getCell(start + 2).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF2CC" } };
+      for (let offset = 0; offset < blockWidth; offset++) {
+        row.getCell(start + offset).border = BORDER;
+        row.getCell(start + offset).alignment = { vertical: "middle", wrapText: true };
+      }
+    });
+    currentRow++;
+
+    const providerNames = [
+      ...new Set(
+        groups.flatMap(
+          (group) =>
+            group.rooms
+              .find((room) => room.roomName === roomName)
+              ?.entries.map((entry) => entry.providerName) ?? [],
+        ),
+      ),
+    ];
+    const firstEntryRow = currentRow;
+    for (const providerName of providerNames) {
+      groups.forEach((group, groupIndex) => {
+        const start = groupIndex * blockWidth + 1;
+        const room = group.rooms.find((candidate) => candidate.roomName === roomName);
+        const entry = room?.entries.find((candidate) => candidate.providerName === providerName);
+        const row = sheet.getRow(currentRow);
+        const url = entry ? sourceUrl(entry.sourceHint) : null;
+        row.getCell(start).value = url
+          ? { text: providerName, hyperlink: url }
+          : providerName;
+        if (url) {
+          row.getCell(start).font = { color: { argb: "FF0563C1" }, underline: true };
+        }
+        if (room && entry?.status === "available" && entry.price !== null) {
+          const priceLetter = sheet.getColumn(start + 1).letter;
+          const difference = (entry.price - room.referencePrice) / room.referencePrice;
+          row.getCell(start + 1).value = entry.price;
+          row.getCell(start + 1).numFmt = currencyFormat(group.currency);
+          row.getCell(start + 2).value = {
+            formula: `(${priceLetter}${currentRow}-${priceLetter}${referenceRow})/${priceLetter}${referenceRow}`,
+            result: difference,
+          };
+          row.getCell(start + 2).numFmt = "0.00%";
+          row.getCell(start + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAD3" } };
+          row.getCell(start + 2).fill = {
+            type: "pattern",
+            pattern: "solid",
+            fgColor: { argb: difference < 0 ? "FFF4CCCC" : difference === 0 ? "FFFFF2CC" : "FFD9EAD3" },
+          };
+        } else {
+          row.getCell(start + 1).value = entry
+            ? entry.reason || benchmarkStatusLabel({ status: entry.status, dataMode: "live", reason: entry.reason })
+            : "—";
+          row.getCell(start + 1).font = { color: { argb: "FF6F6878" }, italic: true };
+          row.getCell(start + 2).value = "—";
+          row.getCell(start + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } };
+          row.getCell(start + 2).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } };
+        }
+        for (let offset = 0; offset < blockWidth; offset++) {
+          row.getCell(start + offset).border = BORDER;
+          row.getCell(start + offset).alignment = { vertical: "middle", wrapText: true };
+        }
+      });
+      currentRow++;
+    }
+    groups.forEach((_group, groupIndex) => {
+      const differenceColumn = sheet.getColumn(groupIndex * blockWidth + 3).letter;
+      sheet.addConditionalFormatting({
+        ref: `${differenceColumn}${firstEntryRow}:${differenceColumn}${currentRow - 1}`,
+        rules: [
+          { type: "cellIs", priority: 1, operator: "lessThan", formulae: [0], style: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF4CCCC" } } } },
+          { type: "cellIs", priority: 2, operator: "greaterThan", formulae: [0], style: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAD3" } } } },
+        ],
+      });
+    });
+    currentRow++;
+  }
+
+  sheet.mergeCells(currentRow, 1, currentRow, lastColumn);
+  const note = sheet.getCell(currentRow, 1);
+  note.value = "Fark = (OTA fiyatı - otel satış fiyatı) / otel satış fiyatı. Pansiyon, iptal, vergi ve para birimi koşullarını ayrıca kontrol edin.";
+  note.font = { italic: true, color: { argb: "FF6F6878" }, size: 9 };
+  note.alignment = { wrapText: true, vertical: "top" };
+  sheet.getRow(currentRow).height = 30;
+  return sheet;
+}
+
 export function buildBenchmarkXlsxWorkbook(payload: BenchmarkXlsxPayload) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "DGTLFACE Hotel Benchmark";
   workbook.created = new Date(payload.generatedAt);
   workbook.modified = new Date();
   workbook.calcProperties.fullCalcOnLoad = true;
+
+  if (canUseMultiPeriodLayout(payload.groups)) {
+    buildMultiPeriodWorksheet(workbook, payload.groups);
+    return workbook;
+  }
 
   const sheet = workbook.addWorksheet("Fiyat Karşılaştırma", {
     views: [{ state: "frozen", ySplit: 1 }],

@@ -52,6 +52,11 @@ interface BenchmarkDashboardProps {
 type Section = "benchmark" | "hotels" | "channels";
 type ExcelReferencePrices = Record<string, string>;
 type ExcelSelectedRooms = Record<string, boolean>;
+type AdditionalDateRange = {
+  id: string;
+  checkIn: string;
+  checkOut: string;
+};
 const MAIN_PANEL_URL = process.env.NEXT_PUBLIC_MAIN_PANEL_URL || "/";
 type IconName =
   | "grid"
@@ -877,6 +882,10 @@ export function BenchmarkDashboard({
   const [checkOut, setCheckOut] = useState(
     defaultRequest.customWindow?.checkOut ?? "",
   );
+  const [additionalDateRanges, setAdditionalDateRanges] = useState<
+    AdditionalDateRange[]
+  >([]);
+  const additionalDateSequence = useRef(1);
   const [runningMode, setRunningMode] = useState<CollectionMode | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastSelection, setLastSelection] = useState("");
@@ -895,10 +904,25 @@ export function BenchmarkDashboard({
   }
   const isRunning = runningMode !== null;
   const nights = nightCount(checkIn, checkOut);
+  const queryWindows = [
+    { checkIn, checkOut },
+    ...additionalDateRanges.map(({ checkIn: start, checkOut: end }) => ({
+      checkIn: start,
+      checkOut: end,
+    })),
+  ];
+  const queryWindowNights = queryWindows.map((window) =>
+    nightCount(window.checkIn, window.checkOut),
+  );
+  const allQueryWindowsValid = queryWindowNights.every(Boolean);
+  const hasPastQueryWindow = queryWindows.some(
+    (window) => window.checkIn < today,
+  );
   const criteria = {
     providerKeys: selectedProviders,
     scopeKeys: selectedScopes,
-    customWindow: { checkIn, checkOut },
+    customWindow: queryWindows[0],
+    ...(queryWindows.length > 1 ? { customWindows: queryWindows } : {}),
   };
   const selectionKey = JSON.stringify(criteria);
   const selectionChanged = !!report && selectionKey !== lastSelection;
@@ -913,7 +937,11 @@ export function BenchmarkDashboard({
     selectedScopes,
     providerCatalog,
   );
-  const canRun = !!nights && selectedProviders.length > 0 && !isRunning;
+  const canRun =
+    allQueryWindowsValid &&
+    !hasPastQueryWindow &&
+    selectedProviders.length > 0 &&
+    !isRunning;
   const manualCount =
     report?.scopes.reduce(
       (total, scope) =>
@@ -1015,8 +1043,40 @@ export function BenchmarkDashboard({
   function selectPortfolio(value: string) {
     const scopes = portfolios.find((option) => option.value === value)!.scopes;
     setSelectedScopes(scopes);
+    if (scopes.length !== 1) setAdditionalDateRanges([]);
     setSelectedProviders(
       supportedProviderKeysForScopes(scopes, providerCatalog),
+    );
+  }
+
+  function addDateRange() {
+    if (selectedScopes.length !== 1 || queryWindows.length >= 5) return;
+    additionalDateSequence.current += 1;
+    setAdditionalDateRanges((current) => [
+      ...current,
+      {
+        id: `date-range-${additionalDateSequence.current}`,
+        checkIn: "",
+        checkOut: "",
+      },
+    ]);
+  }
+
+  function updateAdditionalDateRange(
+    id: string,
+    field: "checkIn" | "checkOut",
+    value: string,
+  ) {
+    setAdditionalDateRanges((current) =>
+      current.map((range) =>
+        range.id === id ? { ...range, [field]: value } : range,
+      ),
+    );
+  }
+
+  function removeAdditionalDateRange(id: string) {
+    setAdditionalDateRanges((current) =>
+      current.filter((range) => range.id !== id),
     );
   }
 
@@ -1338,7 +1398,7 @@ export function BenchmarkDashboard({
                   <h2 id="query-heading">Sorgunuzu oluşturun</h2>
                 </div>
                 <span className="quietLabel">
-                  Sadece otel · 1 oda · 2 yetişkin
+                  Sadece otel · 1 oda · 2 yetişkin · {queryWindows.length} tarih
                 </span>
               </div>
               <fieldset disabled={isRunning} className="queryFields">
@@ -1382,11 +1442,79 @@ export function BenchmarkDashboard({
                   </div>
                 </div>
                 <div id="date-help" className="dateHelp">
-                  {!nights
+                  {!allQueryWindowsValid
                     ? "1–60 gece arasında geçerli bir giriş ve çıkış tarihi seçin."
-                    : checkIn < today
+                    : hasPastQueryWindow
                       ? "Fiyat almak için bugün veya ileri bir giriş tarihi seçin."
-                      : "Fiyatlar kişi başı veya gecelik değil, seçilen konaklamanın toplamıdır."}
+                      : `${queryWindows.length} tarih aralığı sorgulanacak. Fiyatlar kişi başı veya gecelik değil, seçilen konaklamanın toplamıdır.`}
+                </div>
+                {additionalDateRanges.length > 0 && (
+                  <div className="additionalDateRanges">
+                    {additionalDateRanges.map((range, index) => {
+                      const rangeNights = nightCount(range.checkIn, range.checkOut);
+                      return (
+                        <div className="additionalDateRow" key={range.id}>
+                          <span className="dateRangeNumber">{index + 2}</span>
+                          <label className="field">
+                            <span>Giriş tarihi</span>
+                            <input
+                              type="date"
+                              value={range.checkIn}
+                              onChange={(event) =>
+                                updateAdditionalDateRange(
+                                  range.id,
+                                  "checkIn",
+                                  event.target.value,
+                                )
+                              }
+                            />
+                          </label>
+                          <label className="field">
+                            <span>Çıkış tarihi</span>
+                            <input
+                              type="date"
+                              value={range.checkOut}
+                              onChange={(event) =>
+                                updateAdditionalDateRange(
+                                  range.id,
+                                  "checkOut",
+                                  event.target.value,
+                                )
+                              }
+                            />
+                          </label>
+                          <div className="nightCount">
+                            <Icon name="clock" />
+                            <strong>{rangeNights ?? "–"}</strong>
+                            <span>gece</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="removeDateRangeButton"
+                            onClick={() => removeAdditionalDateRange(range.id)}
+                            aria-label={`${index + 2}. tarih aralığını kaldır`}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="dateRangeActions">
+                  <button
+                    type="button"
+                    className="textButton"
+                    onClick={addDateRange}
+                    disabled={selectedScopes.length !== 1 || queryWindows.length >= 5}
+                  >
+                    + Tarih aralığı ekle
+                  </button>
+                  <small>
+                    {selectedScopes.length !== 1
+                      ? "Çoklu tarih için tek bir otel ve pazar seçin."
+                      : `En fazla 5 tarih aralığı · ${queryWindows.length}/5`}
+                  </small>
                 </div>
                 <div className="channelSelectorHeading">
                   <span>Karşılaştırılacak kanallar</span>
@@ -1479,7 +1607,7 @@ export function BenchmarkDashboard({
                 <div className="actionButtons">
                   <button
                     className="primaryButton"
-                    disabled={!canRun || checkIn < today}
+                    disabled={!canRun}
                     onClick={() => void runBenchmark()}
                   >
                     {runningMode === "live" ? (

@@ -369,6 +369,7 @@ export interface BenchmarkRequest {
   providerKeys: OtaKey[];
   scopeKeys: ScopeKey[];
   customWindow?: BenchmarkCustomWindowInput;
+  customWindows?: BenchmarkCustomWindowInput[];
 }
 
 export interface BenchmarkRunResult {

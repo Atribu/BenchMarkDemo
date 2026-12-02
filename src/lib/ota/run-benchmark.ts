@@ -234,20 +234,26 @@ function averageRoomReference(room: RoomDefinition): number {
 function applyCustomWindow(
   scopes: ReportScopeDefinition[],
   customWindow?: BenchmarkCustomWindowInput,
+  customWindows?: BenchmarkCustomWindowInput[],
 ): {
   scopes: ReportScopeDefinition[];
   warnings: string[];
 } {
-  const requestWindow = buildRequestWindow(customWindow);
+  const requestedInputs = customWindows?.length
+    ? customWindows
+    : customWindow
+      ? [customWindow]
+      : [];
+  const requestWindows = requestedInputs.map(buildRequestWindow);
 
-  if (!customWindow) {
+  if (requestedInputs.length === 0) {
     return {
       scopes,
       warnings: [],
     };
   }
 
-  if (!requestWindow) {
+  if (requestWindows.some((window) => !window)) {
     throw new Error("Geçersiz tarih aralığı. Konaklama 1–60 gece olmalı.");
   }
 
@@ -255,7 +261,7 @@ function applyCustomWindow(
   const nextScopes = scopes.map((scope) => {
     return {
       ...scope,
-      windows: [requestWindow],
+      windows: requestWindows as BenchmarkWindowDefinition[],
     };
   });
 
@@ -467,6 +473,7 @@ export async function runBenchmarkJob(
     providerKeys: request.providerKeys ?? DEFAULT_REQUEST.providerKeys,
     scopeKeys: request.scopeKeys ?? DEFAULT_REQUEST.scopeKeys,
     customWindow: request.customWindow ?? DEFAULT_REQUEST.customWindow,
+    customWindows: request.customWindows,
   };
 
   const baseScopes = scopeCatalog.filter((scope) =>
@@ -475,6 +482,7 @@ export async function runBenchmarkJob(
   const customWindowResult = applyCustomWindow(
     baseScopes,
     resolvedRequest.customWindow,
+    resolvedRequest.customWindows,
   );
   const requestedProviders = providerCatalog.filter((provider) =>
     resolvedRequest.providerKeys.includes(provider.key),

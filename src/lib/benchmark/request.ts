@@ -58,24 +58,50 @@ export function parseBenchmarkRequest(
     )
   )
     throw new Error("En az bir geçerli otel ve pazar seçin.");
-  const window = input.customWindow as Record<string, unknown> | undefined;
-  if (
-    !window ||
-    typeof window.checkIn !== "string" ||
-    typeof window.checkOut !== "string" ||
-    !nightCount(window.checkIn, window.checkOut)
-  ) {
+  const rawWindows = Array.isArray(input.customWindows)
+    ? input.customWindows
+    : [input.customWindow];
+  if (rawWindows.length < 1 || rawWindows.length > 5) {
+    throw new Error("Bir sorguda 1–5 tarih aralığı seçilebilir.");
+  }
+  const windows = rawWindows.map((rawWindow) => {
+    const window = rawWindow as Record<string, unknown> | undefined;
+    if (
+      !window ||
+      typeof window.checkIn !== "string" ||
+      typeof window.checkOut !== "string" ||
+      !nightCount(window.checkIn, window.checkOut)
+    ) {
+      throw new Error(
+        "Giriş ve çıkış tarihleri geçerli olmalı; konaklama 1–60 gece olabilir.",
+      );
+    }
+    return { checkIn: window.checkIn, checkOut: window.checkOut };
+  });
+  if (new Set(windows.map((window) => `${window.checkIn}_${window.checkOut}`)).size !== windows.length) {
     throw new Error(
-      "Giriş ve çıkış tarihleri geçerli olmalı; konaklama 1–60 gece olabilir.",
+      "Aynı tarih aralığı birden fazla kez eklenemez.",
     );
   }
-  if (input.mode === "live" && window.checkIn < today)
+  if (input.mode === "live" && windows.some((window) => window.checkIn < today))
     throw new Error("Canlı sorgu için geçmiş bir giriş tarihi seçilemez.");
+  if (windows.length > 1) {
+    const selectedHotelKeys = new Set(
+      scopeCatalog
+        .filter((scope) => (input.scopeKeys as string[]).includes(scope.id))
+        .map((scope) => scope.hotelKey),
+    );
+    if (selectedHotelKeys.size !== 1 || (input.scopeKeys as string[]).length !== 1)
+      throw new Error(
+        "Çoklu tarih sorgusu tek otel ve tek pazar seçimiyle çalışır.",
+      );
+  }
   const request = {
     mode: input.mode,
     providerKeys: [...new Set(input.providerKeys)],
     scopeKeys: [...new Set(input.scopeKeys)],
-    customWindow: { checkIn: window.checkIn, checkOut: window.checkOut },
+    customWindow: windows[0],
+    ...(windows.length > 1 ? { customWindows: windows } : {}),
   } as BenchmarkRequest;
   // The collection planner resolves an OTA's native market or returns an
   // explicit mapping error. Do not reject valid hotel/OTA selections here.
